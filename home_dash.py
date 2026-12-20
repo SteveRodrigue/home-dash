@@ -29,6 +29,16 @@ HIDE_LABEL = "home-dash.hide"
 NAME_LABEL = "home-dash.name"
 DESC_LABEL = "home-dash.description"
 
+ICON_LABEL_OVERRIDE = "home-dash.icon"
+ICON_SET = "https://raw.githubusercontent.com/selfhst/icons/main/png/{}.png"
+ICON_MISS_SECONDS = 6 * 3600
+
+# Published ports that are never a web page, and images that never have one.
+NON_WEB_PORTS = {21, 22, 23, 25, 53, 110, 143, 389, 445, 465, 587, 993, 995, 1883, 1900,
+                 3306, 5432, 5672, 6379, 8883, 9092, 11211, 27017}
+NON_WEB_IMAGES = {"mariadb", "mysql", "postgres", "postgresql", "redis", "valkey", "mongo", "mongodb",
+                  "memcached", "mosquitto", "eclipse-mosquitto", "rabbitmq", "elasticsearch", "clickhouse-server"}
+
 ICON_MAX_BYTES = 1_000_000
 LIST_CACHE_SECONDS = 5
 HA_CACHE_SECONDS = 20
@@ -145,11 +155,40 @@ def is_self(container: dict) -> bool:
     return bool(hostname) and container.get("Id", "").startswith(hostname)
 
 
+def image_names(container: dict) -> list[str]:
+    """Short names from the image, "lscr.io/linuxserver/grafana:12" -> ["grafana"]."""
+    image = (container.get("Image") or "").lower()
+    image = image.split("@", 1)[0]
+    last = image.rsplit("/", 1)[-1]
+    base = last.split(":", 1)[0]
+    names = [base]
+    for suffix in ("-oss", "-enterprise", "-server", "-docker"):
+        if base.endswith(suffix):
+            names.append(base[: -len(suffix)])
+    return [n for n in names if n]
+
+
+def guess_webui(container: dict) -> str:
+    """For containers without an Unraid WebUI label (docker compose, docker run):
+    the lowest published TCP port that isn't a known non-web port, unless the
+    image is a database or broker."""
+    if any(n in NON_WEB_IMAGES for n in image_names(container)):
+        return ""
+    ports = sorted(
+        {int(p["PublicPort"]) for p in container.get("Ports") or []
+         if p.get("PublicPort") and p.get("Type", "tcp") == "tcp" and int(p["PublicPort"]) not in NON_WEB_PORTS}
+    )
+    if not ports:
+        return ""
+    scheme = "https" if ports[0] in (443, 8443) else "http"
+    return f"{scheme}://[IP]:{ports[0]}/"
+
+
 def build_apps(containers: list[dict], host: str, hidden: set[str]) -> list[dict]:
     apps = []
     for c in containers:
         labels = c.get("Labels") or {}
-        template = labels.get(WEBUI_LABEL, "").strip()
+        template = labels.get(WEBUI_LABEL, "").strip() or guess_webui(c)
         if not template:
             continue
         name = container_name(c)
@@ -165,7 +204,7 @@ def build_apps(containers: list[dict], host: str, hidden: set[str]) -> list[dict
                 "name": labels.get(NAME_LABEL) or name,
                 "description": labels.get(DESC_LABEL, ""),
                 "url": url,
-                "icon": f"/icon/{urllib.parse.quote(name)}" if labels.get(ICON_LABEL) else "",
+                "icon": f"/icon/{urllib.parse.quote(name)}",
                 "running": c.get("State") == "running",
             }
         )
@@ -330,9 +369,19 @@ class IconCache:
     def __init__(self, directory: str):
         self.directory = directory
         self.lock = threading.Lock()
+        self.misses: dict[str, float] = {}
+
+    def first(self, urls: list[str]) -> tuple[bytes, str] | None:
+        for url in urls:
+            got = self.get(url)
+            if got:
+                return got
+        return None
 
     def get(self, url: str) -> tuple[bytes, str] | None:
         if not url.lower().startswith(("http://", "https://")):
+            return None
+        if time.monotonic() - self.misses.get(url, -1e9) < ICON_MISS_SECONDS:
             return None
         key = hashlib.sha256(url.encode()).hexdigest()[:32]
         path = os.path.join(self.directory, key)
@@ -348,10 +397,13 @@ class IconCache:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 data = resp.read(ICON_MAX_BYTES + 1)
         except Exception as e:  # noqa: BLE001 - any failure means no icon
-            print(f"icon fetch failed for {url}: {e}", file=sys.stderr)
+            if "404" not in str(e):
+                print(f"icon fetch failed for {url}: {e}", file=sys.stderr)
+            self.misses[url] = time.monotonic()
             return None
         kind = sniff_image_type(data)
         if len(data) > ICON_MAX_BYTES or not kind:
+            self.misses[url] = time.monotonic()
             return None
         with self.lock:
             try:
@@ -363,6 +415,24 @@ class IconCache:
             except OSError as e:
                 print(f"icon cache write failed: {e}", file=sys.stderr)
         return data, kind
+
+
+def icon_candidates(container: dict) -> list[str]:
+    """Where to look for a container's icon, in order: the home-dash.icon label,
+    Unraid's icon label, then the selfh.st icon set by image name and container name."""
+    labels = container.get("Labels") or {}
+    urls = [labels.get(ICON_LABEL_OVERRIDE, ""), labels.get(ICON_LABEL, "")]
+    names = image_names(container) + [container_name(container).lower()]
+    for n in names:
+        slug = re.sub(r"[^a-z0-9]+", "-", n.lower()).strip("-")
+        if slug:
+            urls.append(ICON_SET.format(slug))
+    out = []
+    for u in urls:
+        u = u.strip()
+        if u and u not in out:
+            out.append(u)
+    return out
 
 
 def sniff_image_type(data: bytes) -> str:
@@ -425,11 +495,11 @@ class App:
             "error": error,
         }
 
-    def icon_url_for(self, name: str) -> str:
+    def icon_urls_for(self, name: str) -> list[str]:
         for c in self.containers():
             if container_name(c) == name:
-                return (c.get("Labels") or {}).get(ICON_LABEL, "")
-        return ""
+                return icon_candidates(c)
+        return []
 
 
 def make_handler(app: App):
@@ -467,10 +537,10 @@ def make_handler(app: App):
             elif path.startswith("/icon/"):
                 name = urllib.parse.unquote(path[len("/icon/") :])
                 try:
-                    url = app.icon_url_for(name)
+                    urls = app.icon_urls_for(name)
                 except Exception:  # noqa: BLE001
-                    url = ""
-                got = app.icons.get(url) if url else None
+                    urls = []
+                got = app.icons.first(urls)
                 if got:
                     self.send(200, got[0], got[1], "public, max-age=86400")
                 else:

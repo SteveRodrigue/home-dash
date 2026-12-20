@@ -98,6 +98,32 @@ class ExtraLinks(unittest.TestCase):
             self.assertEqual(hd.extra_links(d, "", "tower"), [])
 
 
+class NoUnraidLabels(unittest.TestCase):
+    def test_compose_grafana_found_by_port(self):
+        c = container("grafana", webui="", ports=[{"PrivatePort": 3000, "PublicPort": 3000, "Type": "tcp"}])
+        c["Image"] = "grafana/grafana-oss:12.1"
+        apps = hd.build_apps([c], "tower", set())
+        self.assertEqual(apps[0]["url"], "http://tower:3000/")
+        self.assertEqual(apps[0]["icon"], "/icon/grafana")
+
+    def test_databases_and_non_web_ports_skipped(self):
+        db = container("mariadb", webui="", ports=[{"PrivatePort": 3306, "PublicPort": 3306, "Type": "tcp"}])
+        db["Image"] = "lscr.io/linuxserver/mariadb:latest"
+        mqtt = container("broker", webui="", ports=[{"PrivatePort": 1883, "PublicPort": 1883, "Type": "tcp"}])
+        mqtt["Image"] = "someone/broker"
+        udp = container("dns", webui="", ports=[{"PrivatePort": 5353, "PublicPort": 5353, "Type": "udp"}])
+        self.assertEqual(hd.build_apps([db, mqtt, udp], "tower", set()), [])
+
+    def test_icon_candidates(self):
+        c = container("Grafana", labels={hd.ICON_LABEL: "https://x/icon.png"})
+        c["Image"] = "grafana/grafana-oss:12.1"
+        self.assertEqual(hd.icon_candidates(c), [
+            "https://x/icon.png",
+            hd.ICON_SET.format("grafana-oss"),
+            hd.ICON_SET.format("grafana"),
+        ])
+
+
 class Links(unittest.TestCase):
     def test_parse_links(self):
         got = hd.parse_links("Home Weather=http://10.69.69.69:3000/d/home-weather/; Home History=http://x/?a=b ;bad; =http://y")
