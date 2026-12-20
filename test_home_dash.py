@@ -98,5 +98,34 @@ class ExtraLinks(unittest.TestCase):
             self.assertEqual(hd.extra_links(d, "", "tower"), [])
 
 
+class Links(unittest.TestCase):
+    def test_parse_links(self):
+        got = hd.parse_links("Home Weather=http://10.69.69.69:3000/d/home-weather/; Home History=http://x/?a=b ;bad; =http://y")
+        self.assertEqual([(l["name"], l["url"]) for l in got],
+                         [("Home Weather", "http://10.69.69.69:3000/d/home-weather/"), ("Home History", "http://x/?a=b")])
+
+    def test_borrow_icon_by_port(self):
+        apps = [{"name": "grafana", "url": "http://tower:3000/", "icon": "/icon/grafana"}]
+        links = hd.parse_links("Home Weather=http://10.69.69.69:3000/d/home-weather/;Router=http://192.168.1.1")
+        hd.borrow_icons(links, apps)
+        self.assertEqual(links[0]["icon"], "/icon/grafana")
+        self.assertEqual(links[0]["description"], "grafana")
+        self.assertEqual(links[1]["icon"], "")
+
+
+class Readings(unittest.TestCase):
+    def test_parse_sensors(self):
+        self.assertEqual(hd.parse_sensors("Outside=sensor.outdoor_blainville_temp, sensor.meter00_power,bad thing"),
+                         [("Outside", "sensor.outdoor_blainville_temp"), ("", "sensor.meter00_power")])
+
+    def test_format(self):
+        self.assertEqual(hd.format_reading("-12.34", "°C"), ("\u221212", "°C"))
+        self.assertEqual(hd.format_reading("-3.46", "°C"), ("\u22123.5", "°C"))
+        self.assertEqual(hd.format_reading("4321", "W"), ("4.3", "kW"))
+        self.assertEqual(hd.format_reading("850", "W"), ("850", "W"))
+        self.assertEqual(hd.format_reading("-0.04", "°C"), ("0.0", "°C"))
+        self.assertEqual(hd.format_reading("on", ""), ("on", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

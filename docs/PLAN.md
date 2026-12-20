@@ -37,6 +37,11 @@ A new container shows up on the next page load (the page also refreshes itself e
 - **Unraid itself:** the `UNRAID_URL` variable (for example `http://tower:81`) adds the Unraid tile.
 - **Links that aren't containers** (router, Home Assistant, printer): an optional `links.json` in appdata. No file, no extra tiles.
 
+## Added after the first build
+
+- Extra links from the `LINKS` variable (Home Weather and Home History Grafana dashboards), with the icon of the app on the same port.
+- Readings from Home Assistant at the top: outdoor temperature (`sensor.outdoor_blainville_temp`) and electricity now (`sensor.meter00_power`), through a dedicated long-lived token that never reaches the browser.
+
 ## The page
 
 - Grid of big tiles with icon and name, sorted A to Z, works on phones, tablets, TVs.

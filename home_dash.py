@@ -31,6 +31,7 @@ DESC_LABEL = "home-dash.description"
 
 ICON_MAX_BYTES = 1_000_000
 LIST_CACHE_SECONDS = 5
+HA_CACHE_SECONDS = 20
 
 
 def env(name: str, default: str = "") -> str:
@@ -171,11 +172,22 @@ def build_apps(containers: list[dict], host: str, hidden: set[str]) -> list[dict
     return apps
 
 
-def extra_links(data_dir: str, unraid_url: str, host: str) -> list[dict]:
-    """The Unraid tile and the optional links.json in appdata."""
+def parse_links(text: str) -> list[dict]:
+    """LINKS variable: "Name=URL; Name=URL". Split on the first = only."""
+    out = []
+    for part in text.split(";"):
+        name, sep, url = part.partition("=")
+        if sep and name.strip() and url.strip():
+            out.append({"name": name.strip(), "url": url.strip(), "icon": "", "description": ""})
+    return out
+
+
+def extra_links(data_dir: str, unraid_url: str, host: str, links_env: str = "") -> list[dict]:
+    """The Unraid tile, the LINKS variable and the optional links.json in appdata."""
     links = []
     if unraid_url:
         links.append({"name": "Unraid", "url": unraid_url, "icon": "/unraid.svg", "description": ""})
+    links.extend(parse_links(links_env))
     path = os.path.join(data_dir, "links.json")
     if os.path.isfile(path):
         try:
@@ -204,8 +216,110 @@ def extra_links(data_dir: str, unraid_url: str, host: str) -> list[dict]:
     return out
 
 
+def url_port(url: str) -> int | None:
+    try:
+        return urllib.parse.urlsplit(url).port
+    except ValueError:
+        return None
+
+
+def borrow_icons(links: list[dict], apps: list[dict]) -> None:
+    """A link with no icon takes the icon of the app on the same port.
+
+    So http://10.69.69.69:3000/d/home-weather/ gets Grafana's icon.
+    """
+    by_port = {}
+    for a in apps:
+        port = url_port(a["url"])
+        if port and a.get("icon"):
+            by_port.setdefault(port, a)
+    for link in links:
+        port = url_port(link["url"])
+        if not link["icon"] and port in by_port:
+            link["icon"] = by_port[port]["icon"]
+            if not link["description"]:
+                link["description"] = by_port[port]["name"]
+
+
 def sort_apps(apps: list[dict]) -> list[dict]:
     return sorted(apps, key=lambda a: (not a["running"], a["name"].lower()))
+
+
+# --------------------------------------------------------------------------
+# Home Assistant readings (optional)
+
+
+def parse_sensors(text: str) -> list[tuple[str, str]]:
+    """HA_SENSORS: "sensor.a, Outside=sensor.b". Returns (label or "", entity_id)."""
+    out = []
+    for part in text.split(","):
+        label, sep, entity = part.partition("=")
+        if not sep:
+            label, entity = "", label
+        entity = entity.strip()
+        if re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity):
+            out.append((label.strip(), entity))
+    return out
+
+
+def format_reading(state: str, unit: str) -> tuple[str, str]:
+    """Value and unit to show: numbers rounded, watts over 1000 shown in kW."""
+    try:
+        v = float(state)
+    except (TypeError, ValueError):
+        return state, unit
+    if unit == "W" and abs(v) >= 1000:
+        v, unit = v / 1000, "kW"
+    if unit in ("kW", "kWh") or abs(v) < 10:
+        text = f"{v:.1f}"
+    else:
+        text = f"{v:.0f}"
+    if text in ("-0", "-0.0"):
+        text = text[1:]
+    return text.replace("-", "\u2212"), unit  # a real minus sign reads better than a hyphen
+
+
+class HomeAssistant:
+    def __init__(self, url: str, token: str, sensors: list[tuple[str, str]]):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.sensors = sensors
+        self._cache: tuple[float, list[dict]] = (0.0, [])
+        self._lock = threading.Lock()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url and self.token and self.sensors)
+
+    def fetch(self, entity: str) -> dict:
+        req = urllib.request.Request(
+            f"{self.url}/api/states/{entity}",
+            headers={"Authorization": f"Bearer {self.token}", "User-Agent": "home-dash"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read(100_000))
+
+    def readings(self) -> list[dict]:
+        if not self.enabled:
+            return []
+        with self._lock:
+            ts, data = self._cache
+            if time.monotonic() - ts < HA_CACHE_SECONDS:
+                return data
+            out = []
+            for label, entity in self.sensors:
+                try:
+                    st = self.fetch(entity)
+                    attrs = st.get("attributes") or {}
+                    ok = st.get("state") not in (None, "unknown", "unavailable")
+                    value, unit = format_reading(st.get("state"), attrs.get("unit_of_measurement", ""))
+                    out.append({"label": label or attrs.get("friendly_name") or entity,
+                                "value": value if ok else "–", "unit": unit if ok else ""})
+                except Exception as e:  # noqa: BLE001 - one bad sensor shouldn't break the page
+                    print(f"Home Assistant {entity}: {e}", file=sys.stderr)
+                    out.append({"label": label or entity, "value": "–", "unit": ""})
+            self._cache = (time.monotonic(), out)
+            return out
 
 
 # --------------------------------------------------------------------------
@@ -279,6 +393,8 @@ class App:
         self.title = env("TITLE", "Home")
         self.unraid_url = env("UNRAID_URL")
         self.hidden = {h.strip().lower() for h in env("HIDE").split(",") if h.strip()}
+        self.links_env = env("LINKS")
+        self.ha = HomeAssistant(env("HA_URL"), env("HA_TOKEN"), parse_sensors(env("HA_SENSORS")))
         self.icons = IconCache(os.path.join(self.data_dir, "icons"))
         self._cache: tuple[float, list[dict]] = (0.0, [])
         self._lock = threading.Lock()
@@ -300,9 +416,12 @@ class App:
             apps = []
             error = f"Can't read Docker: {e}"
             print(error, file=sys.stderr)
+        links = extra_links(self.data_dir, self.unraid_url, host, self.links_env)
+        borrow_icons(links, apps)
         return {
             "title": self.title,
-            "apps": sort_apps(apps + extra_links(self.data_dir, self.unraid_url, host)),
+            "apps": sort_apps(apps + links),
+            "readings": self.ha.readings(),
             "error": error,
         }
 
@@ -411,6 +530,13 @@ PAGE = r"""<!DOCTYPE html>
   a.tile.stopped { opacity: .45; filter: grayscale(1); }
   .badge { position: absolute; top: 8px; right: 8px; font-size: 11px; padding: 2px 7px;
            border-radius: 999px; background: var(--border); color: var(--muted); }
+  #readings { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+  #readings:empty { display: none; }
+  .reading { flex: 1 1 140px; max-width: 240px; padding: 14px 20px; border-radius: 16px; background: var(--tile);
+             border: 1px solid var(--border); }
+  .reading .label { color: var(--muted); font-size: 14px; }
+  .reading .value { font-size: 32px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .reading .unit { font-size: 18px; font-weight: 500; color: var(--muted); margin-left: 4px; }
   #msg { color: var(--muted); margin-top: 24px; }
   #msg.error { color: #dc2626; }
 </style>
@@ -421,6 +547,7 @@ PAGE = r"""<!DOCTYPE html>
     <h1>{{TITLE}}</h1>
     <input id="search" type="search" placeholder="Search apps, then Enter" autocomplete="off" autofocus>
   </header>
+  <div id="readings"></div>
   <div id="grid"></div>
   <p id="msg"></p>
 </main>
@@ -428,6 +555,7 @@ PAGE = r"""<!DOCTYPE html>
 const grid = document.getElementById("grid");
 const search = document.getElementById("search");
 const msg = document.getElementById("msg");
+const readingsEl = document.getElementById("readings");
 const COLORS = ["#4f46e5", "#0891b2", "#059669", "#d97706", "#dc2626", "#7c3aed", "#db2777", "#2563eb"];
 let apps = [];
 
@@ -476,6 +604,27 @@ function tile(app) {
   return a;
 }
 
+function renderReadings(list) {
+  readingsEl.replaceChildren(...(list || []).map(r => {
+    const div = document.createElement("div");
+    div.className = "reading";
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = r.label;
+    const value = document.createElement("div");
+    value.className = "value";
+    value.textContent = r.value;
+    if (r.unit) {
+      const unit = document.createElement("span");
+      unit.className = "unit";
+      unit.textContent = r.unit;
+      value.append(unit);
+    }
+    div.append(label, value);
+    return div;
+  }));
+}
+
 function visible() {
   const q = search.value.trim().toLowerCase();
   if (!q) return apps;
@@ -495,6 +644,7 @@ async function load() {
     const r = await fetch("/api/apps", { cache: "no-store" });
     const data = await r.json();
     apps = data.apps;
+    renderReadings(data.readings);
     msg.className = data.error ? "error" : "";
     msg.textContent = data.error || (apps.length ? "" : "No apps found yet.");
   } catch (e) {
@@ -515,7 +665,7 @@ search.addEventListener("keydown", e => {
   }
 });
 load();
-setInterval(load, 60000);
+setInterval(load, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 </script>
 </body>
