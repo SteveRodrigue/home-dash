@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- Unraid template for a private install (not submitted to Community Applications).
+     Copy to /boot/config/plugins/dockerMan/templates-user/my-home-dash.xml,
+     then Docker, Add Container, Template: home-dash. See README.md. -->
+<Container version="2">
+  <Name>home-dash</Name>
+  <Repository>ghcr.io/steverodrigue/home-dash:latest</Repository>
+  <Registry>https://github.com/SteveRodrigue/home-dash/pkgs/container/home-dash</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/SteveRodrigue/home-dash/issues</Support>
+  <Project>https://github.com/SteveRodrigue/home-dash</Project>
+  <Overview>One landing page for every app on this server. Shows a tile for every container that has a WebUI link, found automatically from Docker: install a new app and it appears on the next page load. Reads the Docker socket read-only and only lists containers. Put it on port 80 (move the Unraid web UI to another port first) so everyone just types tower/ in a browser.</Overview>
+  <Category>Tools: Network:Web</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/SteveRodrigue/home-dash/main/unraid/home-dash-icon.png</Icon>
+  <ExtraParams>--read-only --cap-drop=ALL --security-opt=no-new-privileges --cpu-shares=256 --memory=128m</ExtraParams>
+  <Config Name="Web page port" Target="8080" Default="80" Mode="tcp" Description="Port of the landing page on the server. 80 lets everyone type tower/ (the Unraid web UI must move to another port first: Settings, Management Access, HTTP port)." Type="Port" Display="always" Required="true" Mask="false">80</Config>
+  <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="ro" Description="Keep it Read Only. home-dash only lists containers to find their WebUI links." Type="Path" Display="always" Required="true" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/home-dash" Mode="rw" Description="Icon cache, and the optional links.json for links that aren't containers (router, Home Assistant)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/home-dash</Config>
+  <Config Name="Unraid web UI" Target="UNRAID_URL" Default="http://[IP]:81" Mode="" Description="Adds an Unraid tile. [IP] becomes the name typed in the browser (tower). Set the port you moved the Unraid web UI to. Empty: no Unraid tile." Type="Variable" Display="always" Required="false" Mask="false">http://[IP]:81</Config>
+  <Config Name="Page title" Target="TITLE" Default="Home" Mode="" Description="Title at the top of the page and in the browser tab." Type="Variable" Display="always" Required="false" Mask="false">Home</Config>
+  <Config Name="Hide containers" Target="HIDE" Default="" Mode="" Description="Comma-separated container names to leave off the page, for example: mariadb,redis. You can also add the label home-dash.hide=true to a container." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

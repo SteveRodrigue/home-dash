@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # the image on ghcr.io (main only)
+    steps:
+      # Pinned by commit SHA, same versions as deedoop.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: tests
+        run: python3 -m unittest -v
+      - name: build image
+        run: docker build -t home-dash:ci .
+      - name: smoke test
+        run: |
+          docker run -d --name smoke -p 8080:8080 home-dash:ci
+          for i in $(seq 1 20); do curl -fs http://localhost:8080/healthz && break; sleep 1; done
+          curl -fs http://localhost:8080/ | grep -q "<title>Home</title>"
+          docker rm -f smoke
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: push image (latest, plus the commit so you can roll back)
+        if: github.event_name == 'push'
+        run: |
+          for tag in latest "sha-${GITHUB_SHA::7}"; do
+            docker tag home-dash:ci "ghcr.io/steverodrigue/home-dash:$tag"
+            docker push "ghcr.io/steverodrigue/home-dash:$tag"
+          done

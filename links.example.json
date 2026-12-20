@@ -1,0 +1,4 @@
+[
+  { "name": "Router", "url": "http://192.168.1.1", "description": "Wi-Fi and internet" },
+  { "name": "Home Assistant", "url": "http://[IP]:8123", "icon": "https://raw.githubusercontent.com/home-assistant/assets/master/logo/logo-small.png" }
+]

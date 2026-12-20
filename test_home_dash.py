@@ -1,0 +1,102 @@
+import json
+import os
+import tempfile
+import unittest
+
+import home_dash as hd
+
+WEBUI = "http://[IP]:[PORT:8080]/"
+
+
+def container(name, webui=WEBUI, state="running", ports=None, mode="bridge", ip="", labels=None):
+    lab = {hd.WEBUI_LABEL: webui} if webui else {}
+    lab.update(labels or {})
+    return {
+        "Id": "abc123def456" + name,
+        "Names": ["/" + name],
+        "State": state,
+        "Labels": lab,
+        "Ports": ports or [],
+        "HostConfig": {"NetworkMode": mode},
+        "NetworkSettings": {"Networks": {mode: {"IPAddress": ip}}},
+    }
+
+
+class ResolveWebUI(unittest.TestCase):
+    def test_bridge_published_port(self):
+        c = container("deedoop", ports=[{"PrivatePort": 8080, "PublicPort": 8090, "Type": "tcp"}])
+        self.assertEqual(hd.resolve_webui(WEBUI, c, "tower"), "http://tower:8090/")
+
+    def test_same_port(self):
+        c = container("jellyfin", "http://[IP]:[PORT:8096]/",
+                      ports=[{"PrivatePort": 8096, "PublicPort": 8096}])
+        self.assertEqual(hd.resolve_webui(c["Labels"][hd.WEBUI_LABEL], c, "tower"), "http://tower:8096/")
+
+    def test_host_network_uses_container_port(self):
+        c = container("plex", "http://[IP]:[PORT:32400]/web", mode="host")
+        self.assertEqual(hd.resolve_webui(c["Labels"][hd.WEBUI_LABEL], c, "tower"), "http://tower:32400/web")
+
+    def test_br0_uses_container_ip(self):
+        c = container("pihole", "http://[IP]/admin", mode="br0", ip="192.168.1.50")
+        self.assertEqual(hd.resolve_webui(c["Labels"][hd.WEBUI_LABEL], c, "tower"), "http://192.168.1.50/admin")
+
+    def test_custom_bridge_with_published_port_uses_host(self):
+        c = container("grafana", "http://[IP]:[PORT:3000]", mode="proxynet", ip="172.18.0.4",
+                      ports=[{"PrivatePort": 3000, "PublicPort": 3000}])
+        self.assertEqual(hd.resolve_webui(c["Labels"][hd.WEBUI_LABEL], c, "tower"), "http://tower:3000")
+
+    def test_https_and_lowercase(self):
+        c = container("x", "https://[ip]:[port:443]/", ports=[{"PrivatePort": 443, "PublicPort": 4443}])
+        self.assertEqual(hd.resolve_webui(c["Labels"][hd.WEBUI_LABEL], c, "tower"), "https://tower:4443/")
+
+    def test_fixed_url_untouched(self):
+        c = container("x", "http://example.lan:9000/")
+        self.assertEqual(hd.resolve_webui(c["Labels"][hd.WEBUI_LABEL], c, "tower"), "http://example.lan:9000/")
+
+
+class RequestHost(unittest.TestCase):
+    def test_strips_port(self):
+        self.assertEqual(hd.request_host("tower:80"), "tower")
+        self.assertEqual(hd.request_host("tower"), "tower")
+        self.assertEqual(hd.request_host("192.168.1.10:8080"), "192.168.1.10")
+        self.assertEqual(hd.request_host("[fe80::1]:80"), "[fe80::1]")
+        self.assertEqual(hd.request_host(""), "localhost")
+
+
+class BuildApps(unittest.TestCase):
+    def test_filters_and_hides(self):
+        cs = [
+            container("deedoop", ports=[{"PrivatePort": 8080, "PublicPort": 8080}]),
+            container("mariadb", webui=""),
+            container("secret", labels={hd.HIDE_LABEL: "true"}),
+            container("Hidden-By-Env"),
+            container("jellyfin", state="exited", labels={hd.NAME_LABEL: "Movies"}),
+            container("bad", webui="javascript:alert(1)"),
+        ]
+        apps = hd.build_apps(cs, "tower", {"hidden-by-env"})
+        self.assertEqual([a["name"] for a in apps], ["deedoop", "Movies"])
+        self.assertFalse(apps[1]["running"])
+
+    def test_sort_running_first(self):
+        apps = [{"name": "b", "running": False}, {"name": "C", "running": True}, {"name": "a", "running": True}]
+        self.assertEqual([a["name"] for a in hd.sort_apps(apps)], ["a", "C", "b"])
+
+
+class ExtraLinks(unittest.TestCase):
+    def test_unraid_and_links_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "links.json"), "w") as f:
+                json.dump([{"name": "Router", "url": "http://192.168.1.1"},
+                           {"name": "Evil", "url": "javascript:x"},
+                           {"name": "no url"}], f)
+            links = hd.extra_links(d, "http://[IP]:81", "tower")
+        self.assertEqual([(l["name"], l["url"]) for l in links],
+                         [("Unraid", "http://tower:81"), ("Router", "http://192.168.1.1")])
+
+    def test_no_links_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(hd.extra_links(d, "", "tower"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
