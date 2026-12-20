@@ -417,19 +417,93 @@ class IconCache:
         return data, kind
 
 
-def icon_candidates(container: dict) -> list[str]:
+def default_gateway() -> str:
+    """The Docker host as seen from inside this container (172.17.0.1 on the default bridge)."""
+    try:
+        with open("/proc/net/route") as f:
+            for line in f.readlines()[1:]:
+                fields = line.split()
+                if len(fields) > 2 and fields[1] == "00000000":
+                    return socket.inet_ntoa(bytes.fromhex(fields[2])[::-1])
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def container_ips(container: dict) -> list[str]:
+    networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
+    return [n["IPAddress"] for n in networks.values() if n and n.get("IPAddress")]
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[ip]", "0.0.0.0", "::1"}
+
+
+def internal_url(url: str, container: dict, gateway: str) -> str:
+    """Rewrite a link to a container's own server so home-dash can fetch it from
+    inside its container: 127.0.0.1 and localhost there are home-dash itself.
+
+    A published port goes to the container's own address and private port; a
+    host-network container goes through the Docker host (the gateway)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return url
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return url
+    port = port or (443 if parts.scheme == "https" else 80)
+    private = None
+    for p in container.get("Ports") or []:
+        if p.get("PublicPort") == port:
+            private = p.get("PrivatePort")
+            break
+    ips = container_ips(container)
+    mode = (container.get("HostConfig") or {}).get("NetworkMode", "")
+    if private and ips:
+        netloc = f"{ips[0]}:{private}"
+    elif mode == "host" and gateway:
+        netloc = f"{gateway}:{port}"
+    elif ips and not (container.get("Ports") or []):
+        netloc = f"{ips[0]}:{port}"  # br0 and other networks where the app has its own address
+    else:
+        return url
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def icon_candidates(container: dict, host: str = "", gateway: str = "") -> list[str]:
     """Where to look for a container's icon, in order: the home-dash.icon label,
-    Unraid's icon label, then the selfh.st icon set by image name and container name."""
+    Unraid's icon label, the selfh.st icon set by image name and container name,
+    then the app's own apple-touch-icon.png.
+
+    Icon URLs that point at the server itself (127.0.0.1, localhost, [IP], or
+    the name the browser used, like tower) are fetched from the app directly."""
     labels = container.get("Labels") or {}
-    urls = [labels.get(ICON_LABEL_OVERRIDE, ""), labels.get(ICON_LABEL, "")]
-    names = image_names(container) + [container_name(container).lower()]
-    for n in names:
+    local_hosts = LOOPBACK_HOSTS | ({host.lower()} if host else set())
+    urls = []
+    for raw in (labels.get(ICON_LABEL_OVERRIDE, ""), labels.get(ICON_LABEL, "")):
+        raw = _PORT_RE.sub(lambda m: m.group(1), raw.strip())
+        if not raw:
+            continue
+        try:
+            h = (urllib.parse.urlsplit(_IP_RE.sub("[ip]", raw)).hostname or "").lower()
+        except ValueError:
+            continue
+        if h in local_hosts or "[ip]" in raw.lower():
+            urls.append(internal_url(_IP_RE.sub(host or "localhost", raw), container, gateway))
+        else:
+            urls.append(raw)
+    for n in image_names(container) + [container_name(container).lower()]:
         slug = re.sub(r"[^a-z0-9]+", "-", n.lower()).strip("-")
         if slug:
             urls.append(ICON_SET.format(slug))
+    template = labels.get(WEBUI_LABEL, "").strip() or guess_webui(container)
+    if template:
+        app_url = resolve_webui(template, container, host or "localhost")
+        parts = urllib.parse.urlsplit(app_url)
+        root = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/apple-touch-icon.png", "", ""))
+        urls.append(internal_url(root, container, gateway))
     out = []
     for u in urls:
-        u = u.strip()
         if u and u not in out:
             out.append(u)
     return out
@@ -464,6 +538,7 @@ class App:
         self.unraid_url = env("UNRAID_URL")
         self.hidden = {h.strip().lower() for h in env("HIDE").split(",") if h.strip()}
         self.links_env = env("LINKS")
+        self.gateway = default_gateway()
         self.ha = HomeAssistant(env("HA_URL"), env("HA_TOKEN"), parse_sensors(env("HA_SENSORS")))
         self.icons = IconCache(os.path.join(self.data_dir, "icons"))
         self._cache: tuple[float, list[dict]] = (0.0, [])
@@ -495,10 +570,10 @@ class App:
             "error": error,
         }
 
-    def icon_urls_for(self, name: str) -> list[str]:
+    def icon_urls_for(self, name: str, host: str) -> list[str]:
         for c in self.containers():
             if container_name(c) == name:
-                return icon_candidates(c)
+                return icon_candidates(c, host, self.gateway)
         return []
 
 
@@ -537,7 +612,7 @@ def make_handler(app: App):
             elif path.startswith("/icon/"):
                 name = urllib.parse.unquote(path[len("/icon/") :])
                 try:
-                    urls = app.icon_urls_for(name)
+                    urls = app.icon_urls_for(name, host)
                 except Exception:  # noqa: BLE001
                     urls = []
                 got = app.icons.first(urls)

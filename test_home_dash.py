@@ -117,11 +117,34 @@ class NoUnraidLabels(unittest.TestCase):
     def test_icon_candidates(self):
         c = container("Grafana", labels={hd.ICON_LABEL: "https://x/icon.png"})
         c["Image"] = "grafana/grafana-oss:12.1"
-        self.assertEqual(hd.icon_candidates(c), [
+        self.assertEqual(hd.icon_candidates(c, "tower")[:3], [
             "https://x/icon.png",
             hd.ICON_SET.format("grafana-oss"),
             hd.ICON_SET.format("grafana"),
         ])
+
+    def test_localhost_icon_fetched_from_the_app(self):
+        c = container("cineseats", webui="http://[IP]:[PORT:8000]/", ip="172.17.0.9",
+                      ports=[{"PrivatePort": 8000, "PublicPort": 8765, "Type": "tcp"}],
+                      labels={hd.ICON_LABEL: "http://127.0.0.1:8765/apple-touch-icon.png"})
+        c["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "172.17.0.9"}}
+        urls = hd.icon_candidates(c, "tower", "172.17.0.1")
+        self.assertEqual(urls[0], "http://172.17.0.9:8000/apple-touch-icon.png")
+        # tower:8765 is rewritten the same way
+        c["Labels"][hd.ICON_LABEL] = "http://tower:8765/apple-touch-icon.png"
+        self.assertEqual(hd.icon_candidates(c, "tower", "172.17.0.1")[0], "http://172.17.0.9:8000/apple-touch-icon.png")
+
+    def test_apple_touch_icon_fallback(self):
+        c = container("myapp", webui="http://[IP]:[PORT:5000]/",
+                      ports=[{"PrivatePort": 5000, "PublicPort": 5050, "Type": "tcp"}])
+        c["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "172.17.0.5"}}
+        self.assertEqual(hd.icon_candidates(c, "tower", "172.17.0.1")[-1], "http://172.17.0.5:5000/apple-touch-icon.png")
+
+    def test_host_network_uses_gateway(self):
+        c = container("hostapp", webui="http://[IP]:[PORT:8123]/", mode="host",
+                      labels={hd.ICON_LABEL: "http://localhost:8123/icon.png"})
+        c["NetworkSettings"]["Networks"] = {"host": {"IPAddress": ""}}
+        self.assertEqual(hd.icon_candidates(c, "tower", "172.17.0.1")[0], "http://172.17.0.1:8123/icon.png")
 
 
 class Links(unittest.TestCase):

@@ -31,7 +31,9 @@ Every push to `main` builds a new image (`ghcr.io/steverodrigue/home-dash:latest
 
 Containers started outside Unraid's templates (docker compose, `docker run`) have no WebUI label. home-dash still shows them when they publish a TCP port, using the lowest one, except databases and brokers (MariaDB, Postgres, Redis, Mosquitto...) and ports that are never web pages. Hide any you don't want with `HIDE`.
 
-Icons come from, in order: the `home-dash.icon` label, the Unraid template's icon, then the [selfh.st icon set](https://github.com/selfhst/icons) by image name (so Grafana, InfluxDB and most well-known apps get theirs even without a template). Anything else gets a coloured letter.
+Icons come from, in order: the `home-dash.icon` label, the Unraid template's icon, then the [selfh.st icon set](https://github.com/selfhst/icons) by image name (so Grafana, InfluxDB and most well-known apps get theirs even without a template), then the app's own `/apple-touch-icon.png`. Anything else gets a coloured letter.
+
+An icon URL that points at the server itself (`127.0.0.1`, `localhost`, `[IP]` or `tower`) is fetched straight from the app's container, so it works whatever the browser.
 
 ## How links are worked out
 
