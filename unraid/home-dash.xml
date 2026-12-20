@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!-- Unraid template for a private install (not submitted to Community Applications).
      Copy to /boot/config/plugins/dockerMan/templates-user/my-home-dash.xml,
-     then Docker, Add Container, Template: home-dash. See README.md. -->
+     then Docker, Add Container, Template: home-dash. See docs/install-unraid.md. -->
 <Container version="2">
   <Name>home-dash</Name>
   <Repository>ghcr.io/steverodrigue/home-dash:latest</Repository>
@@ -11,6 +11,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/SteveRodrigue/home-dash/issues</Support>
   <Project>https://github.com/SteveRodrigue/home-dash</Project>
+  <ReadMe>https://github.com/SteveRodrigue/home-dash/blob/main/docs/install-unraid.md</ReadMe>
   <Overview>One landing page for every app on this server. Shows a tile for every container that has a WebUI link, found automatically from Docker: install a new app and it appears on the next page load. Reads the Docker socket read-only and only lists containers. Put it on port 80 (move the Unraid web UI to another port first) so everyone just types tower/ in a browser.</Overview>
   <Category>Tools: Network:Web</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>

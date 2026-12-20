@@ -6,32 +6,9 @@ It finds apps on its own. Every container installed from an Unraid template carr
 
 One Python file, standard library only, no database.
 
-## Install (once)
+## Install
 
-Same as deedoop, minus the GitHub sign-in: the repo and its image are public, so the server downloads them without a token.
-
-### 1. Move the Unraid web UI off port 80 (Unraid web UI)
-
-Settings > Management Access > **HTTP port**: `81`, then **Apply**. The page reloads on `http://tower:81`. Do this first: home-dash needs port 80.
-
-### 2. Add the template (Unraid terminal)
-
-Click the `>_` icon at the top right of the Unraid web UI and run:
-
-```sh
-wget -O /boot/config/plugins/dockerMan/templates-user/my-home-dash.xml \
-  https://raw.githubusercontent.com/SteveRodrigue/home-dash/main/unraid/home-dash.xml
-```
-
-That's the only terminal command; close the terminal.
-
-### 3. Create the container (Unraid web UI)
-
-1. **Docker** tab > **Add Container**, pick **home-dash** in the **Template** list.
-2. Paste a Home Assistant token in **Home Assistant token** (Home Assistant > your profile > Security > Long-lived access tokens > Create token, name it `home-dash`). Leave it empty to skip the temperature and electricity readings.
-3. Click **Apply**.
-
-### 4. Open http://tower/
+See **[docs/install-unraid.md](docs/install-unraid.md)**. In short: move the Unraid web UI to port 81, one `wget` in the Unraid terminal for the template, Add Container, open `http://tower/`.
 
 ## Updating
 
