@@ -69,10 +69,7 @@ README.md       install steps
 
 ## Install on the server (once)
 
-1. Unraid: Settings, Management Access, set **HTTP port** to `81` (or any free port) and apply. The Unraid UI is now at `http://tower:81`.
-2. Copy `home_dash.py` to `/mnt/user/appdata/home-dash/` (it's a normal share, so from Windows it's a drag and drop).
-3. Copy `unraid/home-dash.xml` to the flash drive's `config/plugins/dockerMan/templates-user/`, then Docker, Add Container, pick "home-dash", Apply. It maps port `80`, the appdata folder, and the Docker socket read-only, with `UNRAID_URL=http://tower:81`.
-4. Open `http://tower/`.
+See the README: move the Unraid UI to port 81, one `wget` of the template in the Unraid terminal (like deedoop), Add Container, open `tower/`. The repo and image are public, so no GitHub sign-in on the server.
 
 ## Name resolution
 
