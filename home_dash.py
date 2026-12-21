@@ -397,12 +397,13 @@ class IconCache:
             with urllib.request.urlopen(req, timeout=3) as resp:
                 data = resp.read(ICON_MAX_BYTES + 1)
         except Exception as e:  # noqa: BLE001 - any failure means no icon
-            if "404" not in str(e):
+            if not url.startswith(ICON_SET.split("{", 1)[0]):  # misses in the icon set are normal
                 print(f"icon fetch failed for {url}: {e}", file=sys.stderr)
             self.misses[url] = time.monotonic()
             return None
         kind = sniff_image_type(data)
         if len(data) > ICON_MAX_BYTES or not kind:
+            print(f"icon at {url} is not a PNG, JPEG, GIF, WebP, ICO or SVG under 1 MB", file=sys.stderr)
             self.misses[url] = time.monotonic()
             return None
         with self.lock:
