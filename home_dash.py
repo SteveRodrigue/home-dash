@@ -378,6 +378,21 @@ class IconCache:
                 return got
         return None
 
+    def explain(self, urls: list[str]) -> str:
+        """What /icon/<name>?debug shows: each place tried and what happened."""
+        lines = []
+        for url in urls:
+            self.misses.pop(url, None)
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "home-dash"})
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    data = resp.read(ICON_MAX_BYTES + 1)
+                kind = sniff_image_type(data) or "not an image"
+                lines.append(f"OK    {url}  ({len(data)} bytes, {kind})")
+            except Exception as e:  # noqa: BLE001
+                lines.append(f"FAIL  {url}  ({e})")
+        return "\n".join(lines) or "No icon sources: is the name exactly the container's name?"
+
     def get(self, url: str) -> tuple[bytes, str] | None:
         if not url.lower().startswith(("http://", "https://")):
             return None
@@ -615,6 +630,11 @@ def make_handler(app: App):
                     urls = app.icon_urls_for(name, host)
                 except Exception:  # noqa: BLE001
                     urls = []
+                if "debug" in urllib.parse.urlparse(self.path).query:
+                    gw = app.gateway or "none"
+                    text = f"home-dash icon sources for {name!r} (Docker host seen as {gw}):\n\n" + app.icons.explain(urls)
+                    self.send(200, text.encode(), "text/plain; charset=utf-8")
+                    return
                 got = app.icons.first(urls)
                 if got:
                     self.send(200, got[0], got[1], "public, max-age=86400")
