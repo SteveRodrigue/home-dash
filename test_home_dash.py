@@ -129,7 +129,7 @@ class NoUnraidLabels(unittest.TestCase):
                       labels={hd.ICON_LABEL: "http://127.0.0.1:8765/apple-touch-icon.png"})
         c["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "172.17.0.9"}}
         urls = hd.icon_candidates(c, "tower", "172.17.0.1")
-        self.assertEqual(urls[0], "http://172.17.0.9:8000/apple-touch-icon.png")
+        self.assertEqual(urls[:2], ["http://172.17.0.9:8000/apple-touch-icon.png", "http://172.17.0.1:8765/apple-touch-icon.png"])
         # tower:8765 is rewritten the same way
         c["Labels"][hd.ICON_LABEL] = "http://tower:8765/apple-touch-icon.png"
         self.assertEqual(hd.icon_candidates(c, "tower", "172.17.0.1")[0], "http://172.17.0.9:8000/apple-touch-icon.png")
@@ -138,7 +138,8 @@ class NoUnraidLabels(unittest.TestCase):
         c = container("myapp", webui="http://[IP]:[PORT:5000]/",
                       ports=[{"PrivatePort": 5000, "PublicPort": 5050, "Type": "tcp"}])
         c["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "172.17.0.5"}}
-        self.assertEqual(hd.icon_candidates(c, "tower", "172.17.0.1")[-1], "http://172.17.0.5:5000/apple-touch-icon.png")
+        self.assertEqual(hd.icon_candidates(c, "tower", "172.17.0.1")[-2:],
+                         ["http://172.17.0.5:5000/apple-touch-icon.png", "http://172.17.0.1:5050/apple-touch-icon.png"])
 
     def test_host_network_uses_gateway(self):
         c = container("hostapp", webui="http://[IP]:[PORT:8123]/", mode="host",

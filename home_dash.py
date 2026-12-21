@@ -394,7 +394,7 @@ class IconCache:
                 pass
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "home-dash"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 data = resp.read(ICON_MAX_BYTES + 1)
         except Exception as e:  # noqa: BLE001 - any failure means no icon
             if "404" not in str(e):
@@ -438,36 +438,35 @@ def container_ips(container: dict) -> list[str]:
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[ip]", "0.0.0.0", "::1"}
 
 
-def internal_url(url: str, container: dict, gateway: str) -> str:
-    """Rewrite a link to a container's own server so home-dash can fetch it from
-    inside its container: 127.0.0.1 and localhost there are home-dash itself.
+def internal_urls(url: str, container: dict, gateway: str) -> list[str]:
+    """Ways for home-dash to reach a link to a container's own server from inside
+    its own container, where 127.0.0.1 and localhost are home-dash itself.
 
-    A published port goes to the container's own address and private port; a
-    host-network container goes through the Docker host (the gateway)."""
+    In order: the container's own address and private port (same Docker
+    network), then the published port through the Docker host (the gateway),
+    which works across networks and for host networking."""
     try:
         parts = urllib.parse.urlsplit(url)
         port = parts.port
     except ValueError:
-        return url
+        return [url]
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return url
+        return [url]
     port = port or (443 if parts.scheme == "https" else 80)
-    private = None
-    for p in container.get("Ports") or []:
-        if p.get("PublicPort") == port:
-            private = p.get("PrivatePort")
-            break
+    published = {p.get("PublicPort"): p.get("PrivatePort") for p in container.get("Ports") or [] if p.get("PublicPort")}
     ips = container_ips(container)
-    mode = (container.get("HostConfig") or {}).get("NetworkMode", "")
-    if private and ips:
-        netloc = f"{ips[0]}:{private}"
-    elif mode == "host" and gateway:
-        netloc = f"{gateway}:{port}"
-    elif ips and not (container.get("Ports") or []):
-        netloc = f"{ips[0]}:{port}"  # br0 and other networks where the app has its own address
-    else:
-        return url
-    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    netlocs = []
+    if port in published:
+        netlocs += [f"{ip}:{published[port]}" for ip in ips]
+        if gateway:
+            netlocs.append(f"{gateway}:{port}")
+    elif not published:
+        netlocs += [f"{ip}:{port}" for ip in ips]  # br0 and networks where the app has its own address
+        if gateway:
+            netlocs.append(f"{gateway}:{port}")  # host networking
+    if not netlocs:
+        return [url]
+    return [urllib.parse.urlunsplit((parts.scheme, n, parts.path, parts.query, parts.fragment)) for n in netlocs]
 
 
 def icon_candidates(container: dict, host: str = "", gateway: str = "") -> list[str]:
@@ -489,7 +488,7 @@ def icon_candidates(container: dict, host: str = "", gateway: str = "") -> list[
         except ValueError:
             continue
         if h in local_hosts or "[ip]" in raw.lower():
-            urls.append(internal_url(_IP_RE.sub(host or "localhost", raw), container, gateway))
+            urls.extend(internal_urls(_IP_RE.sub(host or "localhost", raw), container, gateway))
         else:
             urls.append(raw)
     for n in image_names(container) + [container_name(container).lower()]:
@@ -501,7 +500,7 @@ def icon_candidates(container: dict, host: str = "", gateway: str = "") -> list[
         app_url = resolve_webui(template, container, host or "localhost")
         parts = urllib.parse.urlsplit(app_url)
         root = urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/apple-touch-icon.png", "", ""))
-        urls.append(internal_url(root, container, gateway))
+        urls.extend(internal_urls(root, container, gateway))
     out = []
     for u in urls:
         if u and u not in out:
