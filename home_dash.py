@@ -370,6 +370,8 @@ class IconCache:
         self.directory = directory
         self.lock = threading.Lock()
         self.misses: dict[str, float] = {}
+        self.memory: dict[str, tuple[bytes, str]] = {}
+        self.disk_ok = True
 
     def first(self, urls: list[str]) -> tuple[bytes, str] | None:
         for url in urls:
@@ -396,6 +398,8 @@ class IconCache:
     def get(self, url: str) -> tuple[bytes, str] | None:
         if not url.lower().startswith(("http://", "https://")):
             return None
+        if url in self.memory:
+            return self.memory[url]
         if time.monotonic() - self.misses.get(url, -1e9) < ICON_MISS_SECONDS:
             return None
         key = hashlib.sha256(url.encode()).hexdigest()[:32]
@@ -422,14 +426,18 @@ class IconCache:
             self.misses[url] = time.monotonic()
             return None
         with self.lock:
-            try:
-                os.makedirs(self.directory, exist_ok=True)
-                tmp = path + ".tmp"
-                with open(tmp, "wb") as f:
-                    f.write(data)
-                os.replace(tmp, path)
-            except OSError as e:
-                print(f"icon cache write failed: {e}", file=sys.stderr)
+            self.memory[url] = (data, kind)
+            if self.disk_ok:
+                try:
+                    os.makedirs(self.directory, exist_ok=True)
+                    tmp = path + ".tmp"
+                    with open(tmp, "wb") as f:
+                        f.write(data)
+                    os.replace(tmp, path)
+                except OSError as e:
+                    # Icons still work, kept in memory; they are fetched again after a restart.
+                    self.disk_ok = False
+                    print(f"icon cache folder not writable ({e}); keeping icons in memory", file=sys.stderr)
         return data, kind
 
 
